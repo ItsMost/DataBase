@@ -5,6 +5,7 @@ import { ActiveSection } from './components/ActiveSection';
 import { GroupsSection } from './components/GroupsSection';
 import { ProfileSection } from './components/ProfileSection';
 import { ForecastsSection } from './components/ForecastsSection';
+import { CommitmentSection } from './components/CommitmentSection';
 import { DuplicateNamesAlert } from './components/DuplicateNamesAlert';
 import { SidebarWidget, ExpectedSidebarWidget } from './components/layout/SidebarWidgets';
 import { HistoryModal } from './components/modals/HistoryModal';
@@ -27,7 +28,7 @@ import { useDataTools } from './hooks/useDataTools';
 export const App: React.FC = () => {
   // Global View states
   const [mode, setMode] = useState(localStorage.getItem('sys_mode') || 'dark');
-  const [activeTab, setActiveTab] = useState<'roster' | 'active' | 'groups' | 'profile' | 'forecasts'>('roster');
+  const [activeTab, setActiveTab] = useState<'roster' | 'active' | 'commitment' | 'groups' | 'profile' | 'forecasts'>('roster');
   
   // Data (Dexie + cloud + realtime) and sync status
   const { players, setPlayers, expectedAttendees, setExpectedAttendees, walletEntries, setWalletEntries, syncStatus, syncInfo } =
@@ -277,6 +278,18 @@ export const App: React.FC = () => {
         </button>
 
         <button
+          onClick={() => setActiveTab('commitment')}
+          className={`flex flex-col items-center justify-center flex-1 py-1.5 transition-all ${
+            activeTab === 'commitment' ? 'text-primary animate-pulse' : 'text-muted'
+          }`}
+        >
+          <svg className="w-5 h-5 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+          </svg>
+          <span className="text-[9px] font-bold">الالتزام</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('groups')}
           className={`flex flex-col items-center justify-center flex-1 py-1.5 transition-all ${
             activeTab === 'groups' ? 'text-primary animate-pulse' : 'text-muted'
@@ -342,7 +355,7 @@ export const App: React.FC = () => {
           <div className="hidden md:flex tab-container-segmented rounded-xl p-1 mb-6 mx-4">
             <button
               onClick={() => setActiveTab('roster')}
-              className={`w-1/5 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
+              className={`flex-1 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
                 activeTab === 'roster' ? 'tab-active-segmented' : 'tab-inactive-segmented'
               }`}
             >
@@ -350,15 +363,23 @@ export const App: React.FC = () => {
             </button>
             <button
               onClick={() => setActiveTab('active')}
-              className={`w-1/5 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
+              className={`flex-1 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
                 activeTab === 'active' ? 'tab-active-segmented' : 'tab-inactive-segmented'
               }`}
             >
               الاشتراكات
             </button>
             <button
+              onClick={() => setActiveTab('commitment')}
+              className={`flex-1 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
+                activeTab === 'commitment' ? 'tab-active-segmented' : 'tab-inactive-segmented'
+              }`}
+            >
+              الالتزام 📊
+            </button>
+            <button
               onClick={() => setActiveTab('groups')}
-              className={`w-1/5 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
+              className={`flex-1 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
                 activeTab === 'groups' ? 'tab-active-segmented' : 'tab-inactive-segmented'
               }`}
             >
@@ -366,7 +387,7 @@ export const App: React.FC = () => {
             </button>
             <button
               onClick={() => setActiveTab('profile')}
-              className={`w-1/5 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
+              className={`flex-1 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
                 activeTab === 'profile' ? 'tab-active-segmented' : 'tab-inactive-segmented'
               }`}
             >
@@ -374,7 +395,7 @@ export const App: React.FC = () => {
             </button>
             <button
               onClick={() => setActiveTab('forecasts')}
-              className={`w-1/5 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
+              className={`flex-1 py-2 text-center text-[10px] sm:text-xs transition-all rounded-lg ${
                 activeTab === 'forecasts' ? 'tab-active-segmented' : 'tab-inactive-segmented'
               }`}
             >
@@ -474,6 +495,10 @@ export const App: React.FC = () => {
               />
             )}
 
+            {activeTab === 'commitment' && (
+              <CommitmentSection players={players} onOpenHistory={setHistoryPlayerId} />
+            )}
+
             {activeTab === 'groups' && (
               <GroupsSection
                 players={players}
@@ -513,6 +538,7 @@ export const App: React.FC = () => {
                 players={players}
                 expectedAttendees={expectedAttendees}
                 getTodayDate={getTodayDate}
+                onOpenHistory={setHistoryPlayerId}
               />
             )}
           </div>
