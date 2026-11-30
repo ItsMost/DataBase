@@ -1,362 +1,248 @@
-import React from 'react';
+/**
+ * "التوقعات" tab: expected net profit at the end of this month, how it is built,
+ * today's numbers and the renewals still due this month. Read only.
+ */
+import React, { useMemo } from 'react';
 import type { Player, ExpectedAttendee } from '../types';
-import { getSettings, analyzePlayer, suggestGymCost, SINGLE_SESSION } from '../lib/subscription';
+import { getSettings, suggestGymCost, SINGLE_SESSION } from '../lib/subscription';
+import { computeMonthForecast, OVERDUE_WINDOW_DAYS, type RenewalItem } from '../lib/forecast';
+import { MONTH_NAMES } from '../lib/constants';
+import { formatDate } from '../lib/dates';
 
 interface ForecastsSectionProps {
   players: Player[];
   expectedAttendees: ExpectedAttendee[];
   getTodayDate: () => string;
+  onOpenHistory?: (id: string) => void;
 }
+
+const money = (n: number) => `${Math.round(n).toLocaleString('en-US')} ج`;
+const monthName = (key: string) => MONTH_NAMES[Number(key.slice(5, 7)) - 1] || key;
 
 export const ForecastsSection: React.FC<ForecastsSectionProps> = ({
   players,
   expectedAttendees,
   getTodayDate,
+  onOpenHistory,
 }) => {
-  // Same status function as every other tab (src/lib/subscription.ts)
+  const today = getTodayDate();
   const settings = getSettings(players);
-  const checkExpiration = (player: Player) => analyzePlayer(player, settings).status;
+  const f = useMemo(() => computeMonthForecast(players, settings, today), [players, settings, today]);
 
-  // --- Historical data compiled to find daily averages ---
-  const dailySessionRevenues: { [date: string]: number } = {};
-  const dailySessionCosts: { [date: string]: number } = {};
-  const dailySessionCounts: { [date: string]: number } = {};
-
+  // --- Today ---
+  let todayRevenue = 0;
+  let todayCost = 0;
   players.forEach(p => {
-    if (!p.isSystem) {
-      p.history?.forEach(h => {
-        if (h.subType === SINGLE_SESSION) {
-          dailySessionRevenues[h.date] = (dailySessionRevenues[h.date] || 0) + (h.paid || 0);
-          dailySessionCosts[h.date] = (dailySessionCosts[h.date] || 0) + (h.cost || 0);
-          dailySessionCounts[h.date] = (dailySessionCounts[h.date] || 0) + 1;
-        }
-      });
-
-      // Gym cost of extra / walk-in attendances (same engine as the reports)
-      const analysis = analyzePlayer(p, settings);
-      p.attendance?.forEach(attDate => {
-        const charge = analysis.attendance.get(attDate)?.charge ?? 0;
-        if (charge > 0) {
-          dailySessionCosts[attDate] = (dailySessionCosts[attDate] || 0) + charge;
-        }
-      });
-    }
+    if (p.isSystem) return;
+    p.history?.forEach(h => {
+      if (h.date === today) {
+        todayRevenue += h.paid || 0;
+        todayCost += h.cost || 0;
+      }
+    });
   });
-
-  const dailyDates = Object.keys(dailySessionRevenues);
-  const allHistoricalDates = [...new Set(dailyDates)].sort();
-
-  // Compute daily averages over the last 14 days
-  const last14Dates = allHistoricalDates.slice(-14);
-  const activeDaysCount = last14Dates.length || 1;
-
-  let totalHistDailyRev = 0;
-  let totalHistDailyCost = 0;
-  let totalHistDailyCount = 0;
-
-  last14Dates.forEach(d => {
-    totalHistDailyRev += dailySessionRevenues[d] || 0;
-    totalHistDailyCost += dailySessionCosts[d] || 0;
-    totalHistDailyCount += dailySessionCounts[d] || 0;
-  });
-
-  const avgDailySessionRevenue = totalHistDailyRev / activeDaysCount;
-  const avgDailySessionCost = totalHistDailyCost / activeDaysCount;
-  const avgDailySessionCount = totalHistDailyCount / activeDaysCount;
-
-  // --- TODAY'S PROJECTION (اليوم) ---
-  const attendedToday = players.filter(
-    p => !p.isSystem && !p.isDeleted && p.attendance && p.attendance.includes(getTodayDate())
+  const attendedToday = players.filter(p => !p.isSystem && !p.isDeleted && p.attendance?.includes(today)).length;
+  const expectedList = expectedAttendees.filter(a => !a.isDeleted);
+  const expectedTodayNet = expectedList.reduce(
+    (s, a) =>
+      s + (a.paid || 0) - (typeof a.cost === 'number' ? a.cost : suggestGymCost(settings, a.subType || SINGLE_SESSION, a.paid || 0)),
+    0
   );
-  const attendedTodayCount = attendedToday.length;
 
-  let actualRevToday = 0;
-  let actualCostToday = 0;
-
-  players.forEach(p => {
-    if (!p.isSystem) {
-      p.history?.forEach(h => {
-        if (h.date === getTodayDate()) {
-          actualRevToday += h.paid || 0;
-          actualCostToday += h.cost || 0;
-        }
-      });
-    }
-  });
-
-  let expectedRevToday = 0;
-  let expectedCostToday = 0;
-  const activeExpected = expectedAttendees.filter(att => !att.isDeleted);
-  const expectedAttendeesCount = activeExpected.length;
-
-  activeExpected.forEach(att => {
-    expectedRevToday += att.paid || 0;
-    // Gym money typed by the coach, otherwise the same suggestion as the payment form
-    expectedCostToday += typeof att.cost === 'number'
-      ? att.cost
-      : suggestGymCost(settings, att.subType || SINGLE_SESSION, att.paid || 0);
-  });
-
-  const todayRevForecast = actualRevToday + expectedRevToday;
-  const todayCostForecast = actualCostToday + expectedCostToday;
-  const todayProfitForecast = todayRevForecast - todayCostForecast;
-  const todayPeopleForecast = attendedTodayCount + expectedAttendeesCount;
-
-  // --- WEEKLY PROJECTION (الأسبوع) ---
-  const expiringPlayersNext7 = players.filter(p => {
-    if (p.isSystem || p.isDeleted || !p.subType || p.subType === SINGLE_SESSION) return false;
-    const exp = checkExpiration(p);
-    if (exp.isExpired) {
-      return exp.days <= 14; // Expired but within last 14 days
-    } else {
-      return exp.days <= 7; // Expiring in next 7 days
-    }
-  });
-
-  let expectedWeeklyRenewalRevenue = 0;
-  let expectedWeeklyRenewalCost = 0;
-  expiringPlayersNext7.forEach(p => {
-    expectedWeeklyRenewalRevenue += p.paid || 0;
-    expectedWeeklyRenewalCost += p.cost || 0;
-  });
-
-  const weeklyDailySessionsRev = avgDailySessionRevenue * 7;
-  const weeklyDailySessionsCost = avgDailySessionCost * 7;
-
-  const weeklyRevForecast = expectedWeeklyRenewalRevenue + weeklyDailySessionsRev;
-  const weeklyCostForecast = expectedWeeklyRenewalCost + weeklyDailySessionsCost;
-  const weeklyProfitForecast = weeklyRevForecast - weeklyCostForecast;
-
-  const activeMonthlyMembersCount = players.filter(
-    p => !p.isSystem && !p.isDeleted && p.subType && p.subType !== SINGLE_SESSION && !checkExpiration(p).isExpired
-  ).length;
-  const weeklyPeopleForecast = Math.round(activeMonthlyMembersCount * 1.5 + avgDailySessionCount * 7);
-
-  // --- MONTHLY PROJECTION (الشهر) ---
-  const activeMonthlyMembers = players.filter(p => {
-    if (p.isSystem || p.isDeleted || !p.subType || p.subType === SINGLE_SESSION) return false;
-    const exp = checkExpiration(p);
-    // Include if not expired OR expired but within last 14 days
-    return !exp.isExpired || exp.days <= 14;
-  });
-
-  let expectedMonthlyRenewalRevenue = 0;
-  let expectedMonthlyRenewalCost = 0;
-  activeMonthlyMembers.forEach(p => {
-    expectedMonthlyRenewalRevenue += p.paid || 0;
-    expectedMonthlyRenewalCost += p.cost || 0;
-  });
-
-  const monthlyDailySessionsRev = avgDailySessionRevenue * 30;
-  const monthlyDailySessionsCost = avgDailySessionCost * 30;
-
-  const monthlyRevForecast = expectedMonthlyRenewalRevenue + monthlyDailySessionsRev;
-  const monthlyCostForecast = expectedMonthlyRenewalCost + monthlyDailySessionsCost;
-  const monthlyProfitForecast = monthlyRevForecast - monthlyCostForecast;
-
-  const monthlyPeopleForecast = Math.round(activeMonthlyMembers.length * 6 + avgDailySessionCount * 30);
-
-  // Target footfall calculation today
-  const targetAttendanceProgress = todayPeopleForecast > 0 ? (attendedTodayCount / todayPeopleForecast) * 100 : 0;
-
-  // Split renewing players into Overdue (expired <= 14 days) and Upcoming (expires <= 7 days)
-  const overduePlayers = expiringPlayersNext7.filter(p => checkExpiration(p).isExpired);
-  const upcomingRenewals = expiringPlayersNext7.filter(p => !checkExpiration(p).isExpired);
-
-  const overdueRevenue = overduePlayers.reduce((sum, p) => sum + (p.paid || 0), 0);
-  const upcomingRevenue = upcomingRenewals.reduce((sum, p) => sum + (p.paid || 0), 0);
+  // --- Month ---
+  const monthPct = Math.round((f.dayOfMonth / f.daysInMonth) * 100);
+  const vsLast = f.lastMonth.profit > 0 ? Math.round(((f.expectedProfit - f.lastMonth.profit) / f.lastMonth.profit) * 100) : null;
+  const parts = [
+    { key: 'actual', label: 'اتحصّل لحد النهارده', value: f.actual.profit, color: 'bg-emerald-500', text: 'text-success' },
+    { key: 'renew', label: 'تجديدات متوقعة', value: f.renewalsExpected, color: 'bg-sky-500', text: 'text-sky-400' },
+    { key: 'daily', label: 'حصص فردي وزيادة', value: f.dailyExpected, color: 'bg-violet-500', text: 'text-violet-400' },
+  ];
+  const barTotal = parts.reduce((s, p) => s + Math.max(0, p.value), 0) || 1;
+  const overdue = f.renewals.filter(r => r.overdue);
+  const upcoming = f.renewals.filter(r => !r.overdue);
 
   return (
-    <div className="space-y-6 px-4 pb-8">
-      {/* 1. Header description */}
-      <div className="card-bg rounded-lg p-5 border-t-2 border-purple-500 relative overflow-hidden shadow-[0_0_15px_rgba(168,85,247,0.15)]">
-        <div className="absolute -right-10 -top-10 w-32 h-32 bg-purple-500/10 rounded-full blur-3xl opacity-50"></div>
-        <h2 className="text-lg font-bold text-purple-400 mb-2 flex items-center gap-1.5 glow-text pr-2">
-          🔮 التحليلات والتنبؤات التوقعية
-        </h2>
-        <p className="text-xs text-muted leading-relaxed">
-          يقوم النظام بتحليل نشاط الاشتراكات، وجداول الحضور المتوقعة، والبيانات التاريخية لتقديم رؤية ذكية حول الإيرادات وصافي الأرباح المتوقع تحصيلها اليوم، وخلال الأسبوع والشهر.
-        </p>
-      </div>
-
-      {/* 2. Forecasts Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        {/* Day Forecast */}
-        <div className="card-bg rounded-lg p-4 border border-purple-500/20 shadow-sm relative">
-          <div className="flex justify-between items-center mb-3 border-b border-theme pb-2">
-            <span className="text-sm font-bold text-purple-400">توقعات اليوم الحالي 🎯</span>
-            <span className="text-[10px] text-muted bg-purple-500/10 px-2 py-0.5 rounded border border-purple-500/20 font-bold">
-              {todayPeopleForecast} حضور متوقع
-            </span>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="bg-black/20 p-2 rounded border border-theme/40">
-              <span className="text-[9px] text-muted block mb-1">الإيرادات المتوقعة</span>
-              <span className="text-success font-bold text-sm">{Math.round(todayRevForecast)} ج</span>
+    <div className="space-y-5 pb-8">
+      {/* 1. Hero: end of month */}
+      <div className="card-bg rounded-2xl p-5 sm:p-6 border border-theme relative overflow-hidden">
+        <div className="flex flex-wrap justify-between items-start gap-3">
+          <div>
+            <div className="text-xs text-muted font-bold">صافي الربح المتوقع آخر شهر {monthName(f.monthKey)}</div>
+            <div className="text-4xl sm:text-5xl font-black text-primary-light glow-text mt-1 tracking-tight">
+              {money(f.expectedProfit)}
             </div>
-            <div className="bg-black/20 p-2 rounded border border-theme/40">
-              <span className="text-[9px] text-muted block mb-1">تكلفة الجيم المتوقعة</span>
-              <span className="text-danger font-bold text-sm">{Math.round(todayCostForecast)} ج</span>
-            </div>
-            <div className="bg-purple-950/20 p-2 rounded border border-purple-500/30 shadow-[inset_0_0_8px_rgba(168,85,247,0.1)]">
-              <span className="text-[9px] text-purple-300 block mb-1">صافي الربح المتوقع</span>
-              <span className="text-purple-400 font-bold text-sm glow-text">{Math.round(todayProfitForecast)} ج</span>
+            <div className="text-[11px] text-muted mt-2">
+              أقل حاجة <b className="text-main">{money(f.minProfit)}</b> (لو مفيش فلوس تانية دخلت) — أقصى حاجة{' '}
+              <b className="text-main">{money(f.maxProfit)}</b> (لو كل اللي عليه تجديد جدد)
             </div>
           </div>
+          <div className="input-bg border border-theme rounded-xl px-4 py-3 text-center min-w-[130px]">
+            <div className="text-[10px] text-muted font-bold">الشهر اللي فات ({monthName(f.lastMonth.key)})</div>
+            <div className="text-lg font-black text-main">{money(f.lastMonth.profit)}</div>
+            {vsLast !== null && (
+              <div className={`text-[11px] font-black ${vsLast >= 0 ? 'text-success' : 'text-danger'}`}>
+                {vsLast >= 0 ? '▲' : '▼'} {Math.abs(vsLast)}%
+              </div>
+            )}
+          </div>
+        </div>
 
-          {/* Progress bar today */}
-          <div className="mt-3 pt-2 border-t border-theme/50">
-            <div className="flex justify-between text-[10px] text-muted mb-1">
-              <span>الحضور الفعلي اليوم: <b>{attendedTodayCount}</b> من <b>{todayPeopleForecast}</b></span>
-              <span className="font-semibold text-success">{Math.round(targetAttendanceProgress)}%</span>
+        {/* stacked bar */}
+        <div className="mt-5">
+          <div className="flex h-3 rounded-full overflow-hidden bg-black/30">
+            {parts.map(p => (
+              <div key={p.key} className={p.color} style={{ width: `${(Math.max(0, p.value) / barTotal) * 100}%` }} />
+            ))}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-3">
+            <div className="input-bg rounded-xl p-3 border border-theme">
+              <div className="flex items-center gap-1.5 text-[11px] text-muted font-bold">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" /> {parts[0].label}
+              </div>
+              <div className={`text-xl font-black ${parts[0].text}`}>{money(f.actual.profit)}</div>
+              <div className="text-[10px] text-muted mt-1 leading-relaxed">
+                إيرادات {money(f.actual.revenue)} − جيم {money(f.actual.cost)} − مصروفات {money(f.actual.expenses)}
+              </div>
             </div>
-            <div className="w-full bg-black/40 rounded-full h-1.5 overflow-hidden border border-theme/30">
-              <div
-                className="h-1.5 bg-gradient-to-l from-emerald-500 to-teal-400 rounded-full transition-all duration-500"
-                style={{ width: `${targetAttendanceProgress}%` }}
-              ></div>
+            <div className="input-bg rounded-xl p-3 border border-theme">
+              <div className="flex items-center gap-1.5 text-[11px] text-muted font-bold">
+                <span className="w-2 h-2 rounded-full bg-sky-500" /> {parts[1].label}
+              </div>
+              <div className={`text-xl font-black ${parts[1].text}`}>+{money(f.renewalsExpected)}</div>
+              <div className="text-[10px] text-muted mt-1 leading-relaxed">
+                {f.renewals.length} لاعب عليهم تجديد ({money(f.renewalsNet)} صافي) × نسبة التجديد عندك{' '}
+                <b className="text-main">{Math.round(f.renewalRate * 100)}%</b>
+              </div>
+            </div>
+            <div className="input-bg rounded-xl p-3 border border-theme">
+              <div className="flex items-center gap-1.5 text-[11px] text-muted font-bold">
+                <span className="w-2 h-2 rounded-full bg-violet-500" /> {parts[2].label}
+              </div>
+              <div className={`text-xl font-black ${parts[2].text}`}>
+                {f.dailyExpected >= 0 ? '+' : ''}
+                {money(f.dailyExpected)}
+              </div>
+              <div className="text-[10px] text-muted mt-1 leading-relaxed">
+                متوسط {money(f.dailyNet)} في اليوم (آخر 30 يوم) × {f.sessionDaysLeft} يوم باقيين{f.sessionDaysLeft > f.remainingDays ? ' (بالنهارده)' : ''}
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Week Forecast */}
-        <div className="card-bg rounded-lg p-4 border border-blue-500/20 shadow-sm">
-          <div className="flex justify-between items-center mb-3 border-b border-theme pb-2">
-            <span className="text-sm font-bold text-blue-400">توقعات الـ 7 أيام القادمة (أسبوع) 📅</span>
-            <span className="text-[10px] text-muted bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20 font-bold">
-              ~{weeklyPeopleForecast} حضور متوقع
-            </span>
+        {/* month progress */}
+        <div className="mt-4">
+          <div className="flex justify-between text-[10px] text-muted font-bold mb-1">
+            <span>يوم {f.dayOfMonth} من {f.daysInMonth}</span>
+            <span>{f.remainingDays === 0 ? 'آخر يوم في الشهر' : `فاضل ${f.remainingDays} يوم`}</span>
           </div>
-
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="bg-black/20 p-2 rounded border border-theme/40">
-              <span className="text-[9px] text-muted block mb-1">الإيرادات المتوقعة</span>
-              <span className="text-success font-bold text-sm">{Math.round(weeklyRevForecast)} ج</span>
-            </div>
-            <div className="bg-black/20 p-2 rounded border border-theme/40">
-              <span className="text-[9px] text-muted block mb-1">تكلفة الجيم المتوقعة</span>
-              <span className="text-danger font-bold text-sm">{Math.round(weeklyCostForecast)} ج</span>
-            </div>
-            <div className="bg-blue-950/20 p-2 rounded border border-blue-500/30 shadow-[inset_0_0_8px_rgba(59,130,246,0.1)]">
-              <span className="text-[9px] text-blue-300 block mb-1">صافي الربح المتوقع</span>
-              <span className="text-blue-400 font-bold text-sm glow-text">{Math.round(weeklyProfitForecast)} ج</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Month Forecast */}
-        <div className="card-bg rounded-lg p-4 border border-emerald-500/20 shadow-sm">
-          <div className="flex justify-between items-center mb-3 border-b border-theme pb-2">
-            <span className="text-sm font-bold text-emerald-400">توقعات الـ 30 يوماً القادمة (شهر) 🌐</span>
-            <span className="text-[10px] text-muted bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20 font-bold">
-              ~{monthlyPeopleForecast} حضور متوقع
-            </span>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="bg-black/20 p-2 rounded border border-theme/40">
-              <span className="text-[9px] text-muted block mb-1">الإيرادات المتوقعة</span>
-              <span className="text-success font-bold text-sm">{Math.round(monthlyRevForecast)} ج</span>
-            </div>
-            <div className="bg-black/20 p-2 rounded border border-theme/40">
-              <span className="text-[9px] text-muted block mb-1">تكلفة الجيم المتوقعة</span>
-              <span className="text-danger font-bold text-sm">{Math.round(monthlyCostForecast)} ج</span>
-            </div>
-            <div className="bg-emerald-950/20 p-2 rounded border border-emerald-500/30 shadow-[inset_0_0_8px_rgba(16,185,129,0.1)]">
-              <span className="text-[9px] text-emerald-300 block mb-1">صافي الربح المتوقع</span>
-              <span className="text-emerald-400 font-bold text-sm glow-text">{Math.round(monthlyProfitForecast)} ج</span>
-            </div>
+          <div className="h-1.5 rounded-full bg-black/30 overflow-hidden">
+            <div className="h-1.5 rounded-full" style={{ width: `${monthPct}%`, backgroundColor: 'var(--primary)' }} />
           </div>
         </div>
       </div>
 
-      {/* 3. Upcoming Renewals */}
-      <div className="card-bg rounded-lg p-5 border-t-2 border-amber-500 relative space-y-4">
-        <h3 className="text-sm font-bold text-amber-400 mb-2 flex items-center gap-1.5 glow-text pr-2 border-b border-theme/30 pb-2">
-          💰 التجديدات والتدفقات المالية المنتظرة
-        </h3>
-        
-        <div className="max-h-96 overflow-y-auto pr-1 space-y-4">
-          {/* 3.1 Overdue Section */}
-          <div className="space-y-2">
-            <div className="flex justify-between items-center bg-red-950/20 border border-red-500/20 px-3 py-2 rounded-lg">
-              <span className="text-xs font-bold text-red-400">🚨 لاعبون متأخرون عن الدفع (انتهى اشتراكهم خلال آخر 14 يوم)</span>
-              <span className="bg-red-950/40 text-red-300 text-[10px] font-black px-2.5 py-0.5 rounded-full">
-                إجمالي المتوقع: {overdueRevenue} ج.م
+      {/* 2. Today */}
+      <div className="grid grid-cols-3 gap-2">
+        <div className="card-bg rounded-xl p-3 text-center border border-theme">
+          <div className="text-[10px] text-muted font-bold">حضروا النهارده</div>
+          <div className="text-2xl font-black text-main">{attendedToday}</div>
+        </div>
+        <div className="card-bg rounded-xl p-3 text-center border border-theme">
+          <div className="text-[10px] text-muted font-bold">صافي النهارده</div>
+          <div className="text-2xl font-black text-success">{money(todayRevenue - todayCost)}</div>
+        </div>
+        <div className="card-bg rounded-xl p-3 text-center border border-theme">
+          <div className="text-[10px] text-muted font-bold">متوقع ييجوا ({expectedList.length})</div>
+          <div className="text-2xl font-black text-primary-light">+{money(expectedTodayNet)}</div>
+        </div>
+      </div>
+
+      {/* 3. Renewals due this month */}
+      <div className="card-bg rounded-2xl p-4 border border-theme">
+        <div className="flex justify-between items-center border-b border-theme pb-2 mb-3">
+          <h3 className="text-sm font-bold text-primary">🔁 تجديدات الشهر ده</h3>
+          <span className="text-[11px] text-muted font-bold">لو كلهم جددوا: +{money(f.renewalsNet)}</span>
+        </div>
+        <RenewalGroup
+          title={`متأخرين (خلص من أقل من ${OVERDUE_WINDOW_DAYS} يوم ولسه مجددوش)`}
+          tone="danger"
+          items={overdue}
+          empty="مفيش حد متأخر."
+          onOpenHistory={onOpenHistory}
+        />
+        <div className="h-3" />
+        <RenewalGroup
+          title="هيخلصوا قبل آخر الشهر"
+          tone="warn"
+          items={upcoming}
+          empty="مفيش اشتراكات هتخلص قبل آخر الشهر."
+          onOpenHistory={onOpenHistory}
+        />
+      </div>
+
+      <details className="card-bg rounded-xl p-4 border border-theme text-[11px] text-muted leading-relaxed">
+        <summary className="cursor-pointer font-bold text-main text-xs">إزاي الرقم ده بيتحسب؟</summary>
+        <ul className="list-disc pr-5 mt-2 space-y-1">
+          <li>بنبدأ من صافي ربح الشهر لحد النهارده، وده نفس الرقم اللي في الكارت اللي فوق.</li>
+          <li>
+            بنضيف اللاعيبة اللي اشتراكهم هيخلص قبل آخر الشهر أو خلص من قريب، مضروبين في نسبة التجديد الحقيقية عندك
+            (اتحسبت من {f.renewalRateSamples} اشتراك خلصوا في آخر 6 شهور). المتأخرين بيتحسبوا على قد الأيام اللي فاضلة في الشهر بس.
+          </li>
+          <li>الباقات اللي بتخلص بعدد الحصص: بنتوقع آخر حصة من سرعة حضور اللاعب نفسه (الحصص الباقية ÷ معدل حضوره).</li>
+          <li>بنضيف صافي الحصص الفردي والزيادة: متوسط آخر 30 يوم (الأيام الفاضية محسوبة صفر) × الأيام اللي فاضلة.</li>
+          <li>المصروفات اللي لسه متسجلتش مش داخلة في التوقع.</li>
+        </ul>
+      </details>
+    </div>
+  );
+};
+
+const RenewalGroup: React.FC<{
+  title: string;
+  tone: 'danger' | 'warn';
+  items: RenewalItem[];
+  empty: string;
+  onOpenHistory?: (id: string) => void;
+}> = ({ title, tone, items, empty, onOpenHistory }) => {
+  const color = tone === 'danger' ? 'text-danger' : 'text-amber-400';
+  const total = items.reduce((s, r) => s + r.paid, 0);
+  return (
+    <div>
+      <div className="flex justify-between items-center mb-1.5">
+        <span className={`text-xs font-bold ${color}`}>
+          {title} — {items.length}
+        </span>
+        {items.length > 0 && <span className="text-[10px] text-muted font-bold">{money(total)}</span>}
+      </div>
+      {items.length === 0 ? (
+        <div className="text-[11px] text-muted text-center py-3 border border-dashed border-theme rounded-lg">{empty}</div>
+      ) : (
+        <div className="space-y-1.5">
+          {items.map(r => (
+            <button
+              key={r.player.id}
+              onClick={() => onOpenHistory?.(r.player.id)}
+              className="w-full input-bg rounded-lg px-3 py-2 flex justify-between items-center border border-theme/50 hover:border-primary transition-all text-xs text-right"
+            >
+              <span className="truncate">
+                <b className="text-main">
+                  {r.player.number ? `#${r.player.number} | ` : ''}
+                  {r.player.name}
+                </b>
+                <span className="text-muted"> — {r.plan}</span>
               </span>
-            </div>
-            <div className="space-y-1.5 pr-1">
-              {overduePlayers.length === 0 ? (
-                <div className="text-[10px] text-muted text-center py-4 border border-dashed border-theme/40 rounded bg-black/5">
-                  لا يوجد متأخرون عن الدفع حالياً.
-                </div>
-              ) : (
-                overduePlayers.map(p => {
-                  const exp = checkExpiration(p);
-                  const renewAmount = p.paid || 0;
-                  return (
-                    <div
-                      key={p.id}
-                      className="input-bg rounded p-2.5 flex justify-between items-center border border-theme/50 hover:border-red-500/20 transition-all text-xs animate-fadeIn"
-                    >
-                      <div className="text-right">
-                        <span className="font-bold text-main block text-xs">[#{p.number}] {p.name}</span>
-                        <span className="text-muted block text-[10px] mt-0.5">الجروب: {p.sport || 'العام'}</span>
-                      </div>
-                      <div className="text-left">
-                        <span className="text-red-400 font-bold block text-xs">+{renewAmount} ج متوقعة</span>
-                        <span className="text-[10px] block mt-0.5 text-danger font-semibold">
-                          منتهي منذ {exp.days} أيام
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {/* 3.2 Upcoming Section */}
-          <div className="space-y-2">
-            <div className="flex justify-between items-center bg-amber-500/10 border border-amber-500/20 px-3 py-2 rounded-lg">
-              <span className="text-xs font-bold text-amber-400">📅 اشتراكات تنتهي قريباً (خلال 7 أيام قادمة)</span>
-              <span className="bg-amber-500/20 text-amber-400 text-[10px] font-black px-2.5 py-0.5 rounded-full">
-                إجمالي المتوقع: {upcomingRevenue} ج.م
+              <span className="whitespace-nowrap text-left">
+                <b className={color}>{money(r.paid)}</b>
+                <span className="text-muted text-[10px] block">
+                  {r.overdue
+                    ? `خلص من ${r.days} يوم`
+                    : `${r.estimated ? 'متوقع يخلص' : 'بيخلص'} ${r.days === 0 ? 'النهارده' : formatDate(r.endDate)}`}
+                </span>
               </span>
-            </div>
-            <div className="space-y-1.5 pr-1">
-              {upcomingRenewals.length === 0 ? (
-                <div className="text-[10px] text-muted text-center py-4 border border-dashed border-theme/40 rounded bg-black/5">
-                  لا توجد اشتراكات ستنتهي خلال 7 أيام قادمة.
-                </div>
-              ) : (
-                upcomingRenewals.map(p => {
-                  const exp = checkExpiration(p);
-                  const renewAmount = p.paid || 0;
-                  return (
-                    <div
-                      key={p.id}
-                      className="input-bg rounded p-2.5 flex justify-between items-center border border-theme/50 hover:border-amber-500/20 transition-all text-xs animate-fadeIn"
-                    >
-                      <div className="text-right">
-                        <span className="font-bold text-main block text-xs">[#{p.number}] {p.name}</span>
-                        <span className="text-muted block text-[10px] mt-0.5">الجروب: {p.sport || 'العام'}</span>
-                      </div>
-                      <div className="text-left">
-                        <span className="text-amber-400 font-bold block text-xs">+{renewAmount} ج متوقعة</span>
-                        <span className="text-[10px] block mt-0.5 text-success">
-                          ينتهي خلال {exp.days} أيام
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
+            </button>
+          ))}
         </div>
-      </div>
+      )}
     </div>
   );
 };
