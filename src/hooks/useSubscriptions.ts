@@ -18,13 +18,27 @@ import {
   suggestGymCost,
   isPackageType,
   packageStart,
+  analyzePlayer,
 } from '../lib/subscription';
 import { ATTEND_ONLY_MONTHLY } from '../lib/constants';
-import { localToday } from '../lib/dates';
+import { localToday, formatDate } from '../lib/dates';
+import { deletePayment } from '../services/paymentTrash';
 import type { AppContextValue } from './appContext';
 
+// Players being saved right now: a second tap while the first save runs is ignored (no double payments).
+const busy = new Set<string>();
+async function once<T>(key: string, fn: () => Promise<T>): Promise<T | undefined> {
+  if (busy.has(key)) return undefined;
+  busy.add(key);
+  try {
+    return await fn();
+  } finally {
+    busy.delete(key);
+  }
+}
+
 export function useSubscriptions(ctx: AppContextValue) {
-  const { players, setPlayers, setExpectedAttendees, triggerToast, appSettings, setReceipt } = ctx;
+  const { players, setPlayers, setExpectedAttendees, triggerToast, appSettings, setReceipt, offerUndo } = ctx;
   const getTodayDate = localToday;
 
   // Save Subscription Payment details
@@ -38,11 +52,32 @@ export function useSubscriptions(ctx: AppContextValue) {
       endMode?: EndMode;
       place?: string;
       absorbedExtras?: { date: string; gym: number }[];
+      prepaid?: boolean; // pay the next package now, it starts after the current one ends
     },
     isEdit = false
-  ) => {
+  ) => once(playerId, async () => {
     const p = await db.players.get(playerId);
     if (!p) return;
+
+    // --- No double registration ---
+    if (!isEdit) {
+      const dayLabel = formatDate(subData.startDate);
+      if (subData.subType === SINGLE_SESSION) {
+        const paidThatDay = (p.history || []).some(h => h.subType === SINGLE_SESSION && h.date === subData.startDate);
+        if (paidThatDay || (p.attendance || []).includes(subData.startDate)) {
+          triggerToast(`⛔ ${p.name} متسجل يوم ${dayLabel} بالفعل — مينفعش يتسجل مرتين في نفس اليوم`, true);
+          return;
+        }
+      } else {
+        const same = (p.history || []).some(
+          h => h.date === subData.startDate && h.subType === subData.subType && h.paid === subData.paid && !h.absorbedExtras
+        );
+        if (same) {
+          triggerToast(`⛔ نفس الدفعة (${subData.subType} — ${subData.paid} ج) متسجلة لـ ${p.name} يوم ${dayLabel} بالفعل`, true);
+          return;
+        }
+      }
+    }
 
     const history = p.history ? [...p.history] : [];
     const endMode = isPackageType(subData.subType) ? (subData.endMode || 'sessions') : undefined;
@@ -51,12 +86,36 @@ export function useSubscriptions(ctx: AppContextValue) {
     // Index of the entry that represents the current subscription (never a "حصص زيادة" payment)
     let editIdx = -1;
     if (isEdit) {
-      for (let i = history.length - 1; i >= 0; i--) {
-        if (history[i].subType !== EXTRA_PAYMENT) {
-          editIdx = i;
-          break;
+      const current = analyzePlayer(p, appSettings).currentSub;
+      if (current) editIdx = history.findIndex(h => h.timestamp === current.timestamp && h.subType === current.subType);
+      if (editIdx < 0) {
+        for (let i = history.length - 1; i >= 0; i--) {
+          if (history[i].subType !== EXTRA_PAYMENT && !history[i].prepaid) {
+            editIdx = i;
+            break;
+          }
         }
       }
+    }
+
+    // Paid in advance: add the package to the history only. The running package stays as it is.
+    if (!isEdit && subData.prepaid && isPackageType(subData.subType)) {
+      const entry: HistoryEntry = {
+        date: subData.startDate,
+        subType: subData.subType,
+        paid: subData.paid,
+        cost: subData.cost,
+        timestamp: Date.now(),
+        desc: `${subData.subType} (مقدم)`,
+        endMode,
+        place,
+        prepaid: true,
+      };
+      await syncPlayerToCloud({ ...p, history: [...history, entry] });
+      setPlayers(await db.players.toArray());
+      triggerToast(`تم تسجيل دفع مقدم (${subData.subType}) ✅ هيبدأ بعد ما الباقة الحالية تخلص`);
+      setReceipt({ playerId, amount: subData.paid, subType: subData.subType, date: entry.date });
+      return;
     }
 
     if (isEdit && editIdx >= 0) {
@@ -118,11 +177,11 @@ export function useSubscriptions(ctx: AppContextValue) {
     if (!isEdit) {
       setReceipt({ playerId, amount: subData.paid, subType: subData.subType, date: history[history.length - 1].date });
     }
-  };
+  });
 
   // Pay only the extra sessions: records a "حصص زيادة" payment and clears the balance.
   // Gym money for those sessions was already counted on the day they were attended, so cost = 0.
-  const handlePayExtras = async (playerId: string, amount: number, extraDates: string[], place?: string) => {
+  const handlePayExtras = async (playerId: string, amount: number, extraDates: string[], place?: string) => once(playerId, async () => {
     const p = await db.players.get(playerId);
     if (!p || extraDates.length === 0) return;
 
@@ -142,7 +201,7 @@ export function useSubscriptions(ctx: AppContextValue) {
     setPlayers(updatedList);
     triggerToast(`تم تسجيل دفع ${extraDates.length} حصص زيادة (${amount} ج) ✅`);
     setReceipt({ playerId, amount, subType: EXTRA_PAYMENT, date: entry.date });
-  };
+  });
 
   // Cancel Active Subscription
   const handleCancelSubscription = async (playerId: string) => {
@@ -160,18 +219,52 @@ export function useSubscriptions(ctx: AppContextValue) {
     await syncPlayerToCloud(updatedPlayer);
     const updatedList = await db.players.toArray();
     setPlayers(updatedList);
-    triggerToast("تم إلغاء الاشتراك بنجاح وتصفير حالة الحصص", true);
+    triggerToast("تم إيقاف الاشتراك (الفلوس اللي اتدفعت لسه محسوبة)", true);
+  };
+
+  // Registered by mistake: delete the current subscription's payment, so its money and gym share
+  // leave revenue / profit / gym totals, and the player goes back to the subscription before it.
+  const handleDeleteCurrentSubscription = async (playerId: string) => {
+    const p = await db.players.get(playerId);
+    if (!p) return;
+    const history = p.history || [];
+    let entry: HistoryEntry | undefined;
+    if (p.subType === SINGLE_SESSION) {
+      entry = [...history].reverse().find(h => h.subType === SINGLE_SESSION && h.date === p.startDate);
+    } else {
+      const current = analyzePlayer(p, appSettings).currentSub;
+      entry = current ? history.find(h => h.timestamp === current.timestamp && h.subType === current.subType) : undefined;
+    }
+    if (!entry) {
+      triggerToast('مش لاقي دفعة الاشتراك ده في السجل — امسحها من سجل اللاعب', true);
+      return;
+    }
+    // It is the current subscription, so the player always goes back to the one before it.
+    const asCurrent: Player = { ...p, subType: entry.subType, startDate: packageStart(entry), paid: entry.paid, cost: entry.cost };
+    const item = await deletePayment(p, entry.timestamp, asCurrent);
+    setPlayers(await db.players.toArray());
+    triggerToast(`اتمسح ${entry.subType} (${entry.paid} ج) من الإيرادات ونصيب الجيم ✅`, true);
+    if (item) offerUndo(item);
   };
 
   // Attendance Controls
-  const handleAddAttendance = async (playerId: string, dateStr: string) => {
+  const handleAddAttendance = async (playerId: string, dateStr: string) => once(playerId, async () => {
     const p = await db.players.get(playerId);
     if (!p) return;
 
     const attendance = p.attendance ? [...p.attendance] : [];
     if (!attendance.includes(dateStr)) {
       attendance.push(dateStr);
-      const updatedPlayer = { ...p, attendance };
+      let updatedPlayer: Player = { ...p, attendance };
+      // A prepaid package that just started becomes the player's current subscription.
+      const a = analyzePlayer(updatedPlayer, appSettings);
+      const cur = a.currentSub;
+      if (cur?.prepaid && !(p.subType === cur.subType && p.paid === cur.paid && p.cost === cur.cost)) {
+        const first = [...a.attendance.entries()].find(([, info]) => info.sub === cur && info.sessionNumber === 1)?.[0];
+        if (first) {
+          updatedPlayer = { ...updatedPlayer, subType: cur.subType, startDate: first, paid: cur.paid, cost: cur.cost, endMode: cur.endMode };
+        }
+      }
       await syncPlayerToCloud(updatedPlayer);
       const updatedList = await db.players.toArray();
       setPlayers(updatedList);
@@ -179,87 +272,62 @@ export function useSubscriptions(ctx: AppContextValue) {
     } else {
       triggerToast("هذا اليوم مسجل مسبقاً للحضور!", true);
     }
-  };
+  });
 
   const handleRemoveAttendance = async (playerId: string, dateStr: string) => {
     const p = await db.players.get(playerId);
     if (!p || !p.attendance) return;
+    if (!p.attendance.includes(dateStr)) {
+      triggerToast(`${p.name} مش متسجل حضور يوم ${formatDate(dateStr)}`, true);
+      return;
+    }
+
+    // A single session = attendance + payment: cancelling it removes the money too.
+    const single = (p.history || []).find(h => h.subType === SINGLE_SESSION && h.date === dateStr);
+    if (single) {
+      const item = await deletePayment(p, single.timestamp);
+      setPlayers(await db.players.toArray());
+      triggerToast(`تم إلغاء الحصة ومسح فلوسها (${single.paid} ج) 🔴`, true);
+      if (item) offerUndo(item);
+      return;
+    }
 
     const attendance = p.attendance.filter(d => d !== dateStr);
     const updatedPlayer = { ...p, attendance };
     await syncPlayerToCloud(updatedPlayer);
     const updatedList = await db.players.toArray();
     setPlayers(updatedList);
-    triggerToast(`تم إلغاء حضور يوم ${dateStr} 🔴`, true);
+    triggerToast(`تم إلغاء حضور يوم ${formatDate(dateStr)} 🔴`, true);
   };
 
   const handleDeletePlayerTransaction = async (playerId: string, timestamp: number) => {
     const p = await db.players.get(playerId);
     if (!p || !p.history) return;
-
-    // 1. Filter out the transaction to delete from player history
-    const history = p.history.filter(h => h.timestamp !== timestamp);
-    
-    // 2. Identify the deleted entry to see if we need to revert active subscription info
-    const deletedEntry = p.history.find(h => h.timestamp === timestamp);
-    
-    let subType = p.subType;
-    let startDate = p.startDate;
-    let paid = p.paid;
-    let cost = p.cost;
-    let endMode = p.endMode;
-    let attendance = p.attendance ? [...p.attendance] : [];
-
-    // If we deleted the active subscription (usually matches current subscription parameters)
-    const isCurrentSub = p.subType === deletedEntry?.subType && 
-                         p.startDate === (deletedEntry ? packageStart(deletedEntry) : undefined) && 
-                         p.paid === deletedEntry?.paid && 
-                         p.cost === deletedEntry?.cost;
-
-    const subEntries = history.filter(h => h.subType !== EXTRA_PAYMENT);
-    if (isCurrentSub) {
-      if (subEntries.length > 0) {
-        // Revert to the previous subscription entry (skip "حصص زيادة" payments)
-        const prevEntry = subEntries[subEntries.length - 1];
-        subType = prevEntry.subType;
-        startDate = packageStart(prevEntry);
-        paid = prevEntry.paid;
-        cost = prevEntry.cost;
-        endMode = prevEntry.endMode;
-      } else {
-        // Reset if no history left
-        subType = '';
-        startDate = '';
-        paid = 0;
-        cost = 0;
-      }
-    }
-
-    // 3. Revert attendance if it was a single session transaction
-    if (deletedEntry?.subType === SINGLE_SESSION) {
-      attendance = attendance.filter(date => date !== deletedEntry.date);
-    }
-
-    const updatedPlayer: Player = {
-      ...p,
-      subType,
-      startDate,
-      paid,
-      cost,
-      endMode,
-      history,
-      attendance,
-      last_updated: Date.now(),
-    };
-
-    await syncPlayerToCloud(updatedPlayer);
+    const item = await deletePayment(p, timestamp);
     const updatedList = await db.players.toArray();
     setPlayers(updatedList);
     triggerToast("تم مسح المعاملة وتحديث بيانات اللاعب بنجاح ✅", true);
+    if (item) offerUndo(item);
   };
 
   // --- Expected Attendees Actions ---
   const handleAddExpectedAttendee = async (attendee: Omit<ExpectedAttendee, 'id'>) => {
+    const name = attendee.name.trim().toLowerCase();
+    const already = (await db.expectedToday.toArray()).find(
+      e => !e.isDeleted && e.date === attendee.date &&
+        ((attendee.playerId && e.playerId === attendee.playerId) || e.name.trim().toLowerCase() === name)
+    );
+    if (already) {
+      triggerToast(`⛔ ${attendee.name} موجود في قايمة المتوقعين بالفعل`, true);
+      return;
+    }
+    const known = attendee.playerId
+      ? players.find(p => p.id === attendee.playerId)
+      : players.find(p => !p.isDeleted && !p.isSystem && p.name.trim().toLowerCase() === name);
+    if (known?.attendance?.includes(attendee.date)) {
+      triggerToast(`⛔ ${known.name} متسجل حضور النهارده بالفعل`, true);
+      return;
+    }
     const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random());
     const newAttendee: ExpectedAttendee = {
       ...attendee,
@@ -285,7 +353,7 @@ export function useSubscriptions(ctx: AppContextValue) {
     triggerToast("تم تعديل موعد وبيانات اللاعب المتوقع بنجاح ✅");
   };
 
-  const handleApplyExpectedAttendee = async (attendee: ExpectedAttendee) => {
+  const handleApplyExpectedAttendee = async (attendee: ExpectedAttendee) => once(`exp:${attendee.id}`, async () => {
     // 1. Check if player already exists in the real players database by ID or name
     let player: Player | undefined;
     if (attendee.playerId) {
@@ -295,6 +363,15 @@ export function useSubscriptions(ctx: AppContextValue) {
       player = players.find(p => !p.isDeleted && !p.isSystem && p.name.trim().toLowerCase() === attendee.name.trim().toLowerCase());
     }
     
+    // Already registered that day: never register twice
+    if (player && (player.attendance || []).includes(attendee.date)) {
+      const paidSingle = (player.history || []).some(h => h.subType === SINGLE_SESSION && h.date === attendee.date);
+      if (ATTEND_ONLY_TYPES.includes(attendee.subType) || attendee.subType === SINGLE_SESSION || paidSingle) {
+        triggerToast(`⛔ ${player.name} متسجل يوم ${formatDate(attendee.date)} بالفعل — مسجلتوش تاني`, true);
+        return;
+      }
+    }
+
     if (!player) {
       // Create a brand new player
       let maxNum = 0;
@@ -381,12 +458,13 @@ export function useSubscriptions(ctx: AppContextValue) {
     if (!ATTEND_ONLY_TYPES.includes(attendee.subType) && player) {
       setReceipt({ playerId: player.id, amount: attendee.paid || 0, subType: attendee.subType, date: attendee.date });
     }
-  };
+  });
 
   return {
     handleSaveSubscription,
     handlePayExtras,
     handleCancelSubscription,
+    handleDeleteCurrentSubscription,
     handleAddAttendance,
     handleRemoveAttendance,
     handleDeletePlayerTransaction,

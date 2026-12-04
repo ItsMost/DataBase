@@ -200,16 +200,14 @@ export interface PlayerAnalysis {
   status: SubscriptionStatus;
   balance: PlayerBalance;
   currentSub: HistoryEntry | null;
+  // Packages paid in advance that have not started yet (wait for the current one to end)
+  prepaidQueue: HistoryEntry[];
 }
 
 const cache = new WeakMap<Player, { key: string; value: PlayerAnalysis }>();
 
 function settingsKey(settings: AppSettings, today: string) {
   return JSON.stringify(settings) + '|' + today;
-}
-
-function sortEntries(a: HistoryEntry, b: HistoryEntry) {
-  return a.date.localeCompare(b.date) || (a.timestamp || 0) - (b.timestamp || 0);
 }
 
 /** Day a package starts counting sessions (coverFrom on a full renewal, else the payment day). */
@@ -249,12 +247,24 @@ export function analyzePlayer(player: Player, settings: AppSettings, today = loc
   const extrasBySub = new Map<HistoryEntry, string[]>();
   const usedBySub = new Map<HistoryEntry, string[]>();
 
+  // A prepaid package starts on the first session it covers (not on the payment day).
+  const effectiveStart = (sub: HistoryEntry): string | null =>
+    sub.prepaid ? (usedBySub.get(sub)?.[0] ?? extrasBySub.get(sub)?.[0] ?? null) : packageStart(sub);
+  // Package used up (sessions) or out of time (month) on date `a`.
+  const isDone = (sub: HistoryEntry, a: string): boolean => {
+    if ((usedBySub.get(sub)?.length || 0) >= getSessionCount(sub.subType)) return true;
+    const s = effectiveStart(sub);
+    return (sub.endMode || 'sessions') === 'month' && !!s && a > addOneMonth(s);
+  };
+
   attendanceDates.forEach(a => {
     if (singleDates.has(a)) return;
     let idx = -1;
     for (let i = 0; i < packages.length; i++) {
       if (packageStart(packages[i]) <= a) idx = i;
     }
+    // A prepaid package waits while the one before it still has sessions / time.
+    while (idx > 0 && packages[idx].prepaid && !isDone(packages[idx - 1], a)) idx--;
     if (idx === -1) {
       extraSet.add(a);
       return;
@@ -263,7 +273,7 @@ export function analyzePlayer(player: Player, settings: AppSettings, today = loc
     const size = getSessionCount(sub.subType);
     const mode: EndMode = sub.endMode || 'sessions';
     const used = usedBySub.get(sub) || [];
-    const inTime = mode === 'sessions' || a <= addOneMonth(packageStart(sub));
+    const inTime = mode === 'sessions' || a <= addOneMonth(effectiveStart(sub) ?? a);
     if (inTime && used.length < size) {
       used.push(a);
       usedBySub.set(sub, used);
@@ -308,9 +318,20 @@ export function analyzePlayer(player: Player, settings: AppSettings, today = loc
   if (player.subType && player.startDate) {
     if (isPackageType(player.subType)) {
       currentSub =
-        [...packages].reverse().find(h => packageStart(h) === player.startDate && h.subType === player.subType) ||
+        [...packages].reverse().find(
+          h => h.subType === player.subType && (packageStart(h) === player.startDate || effectiveStart(h) === player.startDate)
+        ) ||
+        [...packages].reverse().find(h => !h.prepaid) ||
         packages[packages.length - 1] ||
         null;
+      // Move on to a prepaid package once it started, or once the current one is finished.
+      let ci = currentSub ? packages.indexOf(currentSub) : -1;
+      while (ci >= 0 && ci + 1 < packages.length && packages[ci + 1].prepaid) {
+        const next = packages[ci + 1];
+        if (effectiveStart(next) || isDone(packages[ci], today)) ci++;
+        else break;
+      }
+      if (ci >= 0) currentSub = packages[ci];
       if (!currentSub) {
         currentSub = {
           date: player.startDate,
@@ -345,7 +366,7 @@ export function analyzePlayer(player: Player, settings: AppSettings, today = loc
     const mode: EndMode = currentSub.endMode || player.endMode || 'sessions';
     const used = usedBySub.get(currentSub) || [];
     const extras = extrasBySub.get(currentSub) || [];
-    const monthEnd = addOneMonth(packageStart(currentSub));
+    const monthEnd = addOneMonth(effectiveStart(currentSub) ?? today);
     const finished = used.length >= size;
     let endDate: string;
     let isExpired: boolean;
@@ -372,8 +393,13 @@ export function analyzePlayer(player: Player, settings: AppSettings, today = loc
   }
 
   // ----- balance: unsettled extra sessions since the latest payment -----
-  const lastEntry = [...history].filter(h => h.subType !== EXTRA_PAYMENT).sort(sortEntries).pop();
-  const windowStart = lastEntry ? (isPackageType(lastEntry.subType) ? packageStart(lastEntry) : lastEntry.date) : '';
+  // (a prepaid package that has not started yet does not open a new window)
+  const windowStart = history
+    .filter(h => h.subType !== EXTRA_PAYMENT)
+    .map(h => (h.prepaid ? effectiveStart(h) : isPackageType(h.subType) ? packageStart(h) : h.date))
+    .filter((d): d is string => !!d)
+    .sort()
+    .pop() || '';
   const extraDates = [...extraSet].filter(a => a >= windowStart && !settled.has(a)).sort();
   const balance: PlayerBalance = {
     extraDates,
@@ -382,7 +408,9 @@ export function analyzePlayer(player: Player, settings: AppSettings, today = loc
     oldestDate: extraDates[0] || null,
   };
 
-  const value: PlayerAnalysis = { attendance, status, balance, currentSub };
+  const ci = currentSub ? packages.indexOf(currentSub) : -1;
+  const prepaidQueue = packages.filter((h, i) => i > ci && h.prepaid && !effectiveStart(h));
+  const value: PlayerAnalysis = { attendance, status, balance, currentSub, prepaidQueue };
   cache.set(player, { key, value });
   return value;
 }

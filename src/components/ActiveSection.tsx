@@ -6,6 +6,7 @@ import { PaymentForm } from './subscriptions/PaymentForm';
 import { TodayAttendance } from './subscriptions/TodayAttendance';
 import { MonthlySubscriptions } from './subscriptions/MonthlySubscriptions';
 import { DailyArchive } from './subscriptions/DailyArchive';
+import { CancelDialog } from './subscriptions/CancelDialog';
 
 export type { ActiveSectionProps };
 
@@ -27,6 +28,7 @@ export const ActiveSection: React.FC<ActiveSectionProps> = (props) => {
         <TodayAttendance vm={vm} />
       <MonthlySubscriptions vm={vm} />
       <DailyArchive vm={vm} />
+      <CancelDialog vm={vm} />
 
 
       </div>

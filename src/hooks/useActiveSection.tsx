@@ -30,6 +30,7 @@ export interface ActiveSectionProps {
       endMode?: EndMode;
       place?: string;
       absorbedExtras?: { date: string; gym: number }[];
+      prepaid?: boolean;
     },
     isEdit?: boolean
   ) => Promise<void>;
@@ -37,6 +38,7 @@ export interface ActiveSectionProps {
   payRequestPlayerId?: string | null; // open the payment choices for this player (from the roster card)
   onPayRequestHandled?: () => void;
   onCancelSubscription: (playerId: string) => Promise<void>;
+  onDeleteCurrentSubscription: (playerId: string) => Promise<void>;
   checkExpiration: (player: Player) => { isExpired: boolean; days: number; endDateStr: string };
   onAddAttendance: (playerId: string, dateStr: string) => Promise<void>;
   onRemoveAttendance: (playerId: string, dateStr: string) => Promise<void>;
@@ -62,6 +64,7 @@ export function useActiveSection(props: ActiveSectionProps) {
   payRequestPlayerId,
   onPayRequestHandled,
   onCancelSubscription,
+  onDeleteCurrentSubscription,
   checkExpiration,
   onAddAttendance,
   onRemoveAttendance,
@@ -93,6 +96,12 @@ export function useActiveSection(props: ActiveSectionProps) {
   const [absorbed, setAbsorbed] = useState<{ date: string; gym: number }[]>([]);
   const absorbedGym = absorbed.reduce((sum, x) => sum + x.gym, 0);
   const [editingMode, setEditingMode] = useState<string | null>(null); // PlayerId if editing current active sub
+  // Pay in advance: the new package waits for the running one to end (on by default when one is running)
+  const [prepayOff, setPrepayOff] = useState(false);
+  // Set by "تجديد" / "دفع مقدم": the form is already filled, so the player-change reset must not wipe it.
+  const prefilled = useRef(false);
+  // "Cancel" asks first: registered by mistake (delete the money) or just stop the subscription
+  const [cancelDialogPlayerId, setCancelDialogPlayerId] = useState<string | null>(null);
 
   // Payment choice dialog (full renewal / pay extras only)
   const [payDialogPlayerId, setPayDialogPlayerId] = useState<string | null>(null);
@@ -206,6 +215,8 @@ export function useActiveSection(props: ActiveSectionProps) {
         setEndMode(player.endMode || current?.endMode || 'sessions');
         setPlace(current?.place || DEFAULT_PLACE);
         setAbsorbed([]);
+      } else if (prefilled.current) {
+        prefilled.current = false;
       } else if (absorbed.length === 0) {
         // Just standard "+ دفع" from roster card
         setStartDate(getTodayDate());
@@ -216,6 +227,14 @@ export function useActiveSection(props: ActiveSectionProps) {
     // Runs only when these inputs change; adding the helpers would re-run it and overwrite the form.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPlayerId, editingMode]);
+
+  const selectedPlayer = players.find(p => p.id === selectedPlayerId);
+  const selectedStatus = selectedPlayer ? analysisOf(selectedPlayer).status : null;
+  const canPrepay =
+    !!selectedStatus && !editingMode && absorbed.length === 0 && isPackageType(subType) &&
+    selectedStatus.hasSubscription && !selectedStatus.isSingle && !selectedStatus.isExpired;
+  const prepaid = canPrepay && !prepayOff;
+  const sessionsLeft = selectedStatus ? Math.max(0, selectedStatus.totalSessions - selectedStatus.usedSessions) : 0;
 
   const handleSubmitSub = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -232,6 +251,7 @@ export function useActiveSection(props: ActiveSectionProps) {
       endMode: isPackageType(subType) ? endMode : undefined,
       place,
       absorbedExtras: editingMode ? undefined : absorbed,
+      prepaid,
     }, !!editingMode);
 
     // Reset Form
@@ -243,6 +263,7 @@ export function useActiveSection(props: ActiveSectionProps) {
     setEndMode('sessions');
     setPlace(DEFAULT_PLACE);
     setAbsorbed([]);
+    setPrepayOff(false);
   };
 
   const handleEditSubscription = (player: Player) => {
@@ -262,6 +283,7 @@ export function useActiveSection(props: ActiveSectionProps) {
   };
 
   const startNormalRenewal = (player: Player) => {
+    prefilled.current = player.id !== selectedPlayerId;
     setSelectedPlayerId(player.id);
     setEditingMode(null);
     setStartDate(getTodayDate());
@@ -271,6 +293,7 @@ export function useActiveSection(props: ActiveSectionProps) {
     setPlace(analysisOf(player).currentSub?.place || DEFAULT_PLACE);
     setCostTouched(false);
     setAbsorbed([]);
+    setPrepayOff(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -432,6 +455,14 @@ export function useActiveSection(props: ActiveSectionProps) {
     payRequestPlayerId,
     onPayRequestHandled,
     onCancelSubscription,
+    onDeleteCurrentSubscription,
+    cancelDialogPlayerId,
+    setCancelDialogPlayerId,
+    canPrepay,
+    prepaid,
+    prepayOff,
+    setPrepayOff,
+    sessionsLeft,
     checkExpiration,
     onAddAttendance,
     onRemoveAttendance,

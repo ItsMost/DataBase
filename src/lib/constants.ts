@@ -23,6 +23,7 @@ export const SETTINGS_ID = 'sys_settings';
 export const EXPENSES_ID = 'sys_expenses';
 export const GROUPS_CONFIG_ID = 'sys_groups_config';
 export const MONTH_LOCKS_ID = 'sys_month_locks';
+export const PAYMENT_TRASH_ID = 'sys_payment_trash';
 
 // ---- Places, expenses, alerts ----
 export const DEFAULT_PLACE = 'الجيم';

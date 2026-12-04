@@ -3,7 +3,7 @@
  * Moved out of the component unchanged; the screen parts read what they need from it.
  */
 import React, { useState } from 'react';
-import type { Player, PersonalWalletEntry, AppSettings, HistoryEntry } from '../types';
+import type { Player, PersonalWalletEntry, AppSettings, HistoryEntry, PaymentTrashItem } from '../types';
 import {
   getSettings,
   analyzePlayer,
@@ -37,6 +37,8 @@ export interface ProfileSectionProps {
   onSignOut: () => Promise<void>;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onRestorePlayer: (playerId: string) => Promise<void>;
+  paymentTrash: PaymentTrashItem[];
+  onRestorePayment: (itemId: string) => Promise<void>;
 }
 
 export function useProfileSection(props: ProfileSectionProps) {
@@ -59,6 +61,8 @@ export function useProfileSection(props: ProfileSectionProps) {
   onSignOut,
   onSaveSettings,
   onRestorePlayer,
+  paymentTrash,
+  onRestorePayment,
 } = props;
 
   const settings = getSettings(players);
@@ -504,6 +508,8 @@ export function useProfileSection(props: ProfileSectionProps) {
     onSignOut,
     onSaveSettings,
     onRestorePlayer,
+    paymentTrash,
+    onRestorePayment,
     settings,
     showLockModal,
     setShowLockModal,

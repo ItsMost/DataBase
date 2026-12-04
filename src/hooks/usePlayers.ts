@@ -6,12 +6,13 @@ import type { Player, HistoryEntry } from '../types';
 import { db } from '../services/db';
 import { supabase } from '../services/supabaseClient';
 import { syncPlayerToCloud, syncAllToCloud } from '../services/sync';
-import { EXPENSES_ID, GROUPS_CONFIG_ID, MONTH_LOCKS_ID } from '../lib/constants';
+import { EXPENSES_ID, GROUPS_CONFIG_ID, MONTH_LOCKS_ID, SINGLE_SESSION } from '../lib/constants';
+import { deletePayment } from '../services/paymentTrash';
 import { localToday } from '../lib/dates';
 import type { AppContextValue } from './appContext';
 
 export function usePlayers(ctx: AppContextValue) {
-  const { setPlayers, setExpectedAttendees, triggerToast, setEditingPlayer, playerToDeleteId, setPlayerToDeleteId } = ctx;
+  const { setPlayers, setExpectedAttendees, triggerToast, setEditingPlayer, playerToDeleteId, setPlayerToDeleteId, offerUndo } = ctx;
   const getTodayDate = localToday;
 
   // Save/Register Player
@@ -281,6 +282,15 @@ export function usePlayers(ctx: AppContextValue) {
     const index = attendance.indexOf(dateStr);
     
     if (index > -1) {
+      // A single session that day = attendance + payment: cancelling the day removes its money too
+      const single = (p.history || []).find(h => h.subType === SINGLE_SESSION && h.date === dateStr);
+      if (single) {
+        const item = await deletePayment(p, single.timestamp);
+        setPlayers(await db.players.toArray());
+        triggerToast(`تم إلغاء الحصة ومسح فلوسها (${single.paid} ج) 🔴`, true);
+        if (item) offerUndo(item);
+        return;
+      }
       attendance.splice(index, 1);
       triggerToast(`تم إلغاء حضور يوم ${dateStr} 🔴`, true);
     } else {
@@ -298,12 +308,13 @@ export function usePlayers(ctx: AppContextValue) {
     const p = await db.players.get(playerId);
     if (!p || !p.history) return;
 
-    const history = p.history.filter(h => h.timestamp !== timestamp);
-    const updatedPlayer = { ...p, history };
-    await syncPlayerToCloud(updatedPlayer);
+    // Same rule everywhere: the player's current subscription goes back to the one before,
+    // and a single session also loses its attendance (so its gym share leaves the reports).
+    const item = await deletePayment(p, timestamp);
     const updatedList = await db.players.toArray();
     setPlayers(updatedList);
     triggerToast("تم مسح المعاملة بنجاح وتحديث الخزنة ✅", true);
+    if (item) offerUndo(item);
   };
 
   // Expenses management
@@ -338,12 +349,11 @@ export function usePlayers(ctx: AppContextValue) {
     const sys = await db.players.get(EXPENSES_ID);
     if (!sys || !sys.history) return;
 
-    const history = sys.history.filter(h => h.timestamp !== timestamp);
-    const updatedSys = { ...sys, history };
-    await syncPlayerToCloud(updatedSys);
+    const item = await deletePayment(sys, timestamp);
     const updatedList = await db.players.toArray();
     setPlayers(updatedList);
     triggerToast("تم مسح المصروف وتحديث الخزنة بنجاح ✅", true);
+    if (item) offerUndo(item);
   };
 
   // Lock (close) a month. This ONLY marks the month as closed in a system record.

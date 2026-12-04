@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Header } from './components/Header';
 import { RosterSection } from './components/RosterSection';
 import { ActiveSection } from './components/ActiveSection';
@@ -13,9 +13,11 @@ import { AppModals } from './components/modals/AppModals';
 import { supabase } from './services/supabaseClient';
 import { type ReceiptInfo } from './lib/messages';
 
-import type { Player } from './types';
+import type { Player, PaymentTrashItem } from './types';
+import { restorePayment } from './services/paymentTrash';
+import { db } from './services/db';
 import { getSettings, analyzePlayer, computeMonthlyTotals } from './lib/subscription';
-import { MONTH_NAMES, GROUPS_CONFIG_ID, MONTH_LOCKS_ID } from './lib/constants';
+import { MONTH_NAMES, GROUPS_CONFIG_ID, MONTH_LOCKS_ID, PAYMENT_TRASH_ID } from './lib/constants';
 import { localToday } from './lib/dates';
 import type { AppContextValue } from './hooks/appContext';
 import { useAppData } from './hooks/useAppData';
@@ -61,6 +63,15 @@ export const App: React.FC = () => {
   // WhatsApp receipt offered after a payment
   const [receipt, setReceipt] = useState<ReceiptInfo | null>(null);
 
+  // "تراجع" bar shown for a few seconds after a payment is deleted (it is also kept in the trash)
+  const [undoItem, setUndoItem] = useState<PaymentTrashItem | null>(null);
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const offerUndo = (item: PaymentTrashItem) => {
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    setUndoItem(item);
+    undoTimer.current = setTimeout(() => setUndoItem(null), 10000);
+  };
+
   // 1. Load mode configuration
   useEffect(() => {
     document.body.setAttribute('data-mode', mode);
@@ -99,7 +110,21 @@ export const App: React.FC = () => {
     playerToDeleteId,
     setPlayerToDeleteId,
     checkExpiration,
+    offerUndo,
   };
+
+  // Put a deleted payment back (from "تراجع" or from the trash)
+  const handleRestorePayment = async (itemId: string) => {
+    const res = await restorePayment(itemId);
+    if (undoItem?.id === itemId) setUndoItem(null);
+    if (!res.ok) {
+      triggerToast(`⛔ ${res.error}`, true);
+      return;
+    }
+    setPlayers(await db.players.toArray());
+    triggerToast(`↩️ رجعت ${res.item.entry.desc || res.item.entry.subType} (${res.item.entry.paid || res.item.entry.cost} ج) لـ ${res.item.playerName}`);
+  };
+  const paymentTrash = players.find(p => p.id === PAYMENT_TRASH_ID)?.paymentTrash || [];
 
   const {
     handleSavePlayer,
@@ -119,6 +144,7 @@ export const App: React.FC = () => {
     handleSaveSubscription,
     handlePayExtras,
     handleCancelSubscription,
+    handleDeleteCurrentSubscription,
     handleAddAttendance,
     handleRemoveAttendance,
     handleDeletePlayerTransaction,
@@ -479,6 +505,7 @@ export const App: React.FC = () => {
                 payRequestPlayerId={payRequestPlayerId}
                 onPayRequestHandled={() => setPayRequestPlayerId(null)}
                 onCancelSubscription={handleCancelSubscription}
+                onDeleteCurrentSubscription={handleDeleteCurrentSubscription}
                 checkExpiration={checkExpiration}
                 onAddAttendance={handleAddAttendance}
                 onRemoveAttendance={handleRemoveAttendance}
@@ -530,6 +557,8 @@ export const App: React.FC = () => {
                 onSignOut={handleSignOut}
                 onSaveSettings={handleSaveSettings}
                 onRestorePlayer={handleRestorePlayer}
+                paymentTrash={paymentTrash}
+                onRestorePayment={handleRestorePayment}
               />
             )}
 
@@ -599,6 +628,25 @@ export const App: React.FC = () => {
         receipt={receipt}
         setReceipt={setReceipt}
       />
+
+      {/* --- Undo bar after deleting a payment --- */}
+      {undoItem && (
+        <div
+          className="fixed bottom-24 md:bottom-20 left-1/2 -translate-x-1/2 w-[92%] max-w-md z-[60] card-bg border border-amber-500/50 rounded-xl shadow-xl px-4 py-3 flex items-center justify-between gap-3"
+          dir="rtl"
+        >
+          <span className="text-xs text-main font-bold leading-relaxed">
+            🗑️ اتمسح {undoItem.entry.desc || undoItem.entry.subType} ({undoItem.entry.paid || undoItem.entry.cost} ج) — {undoItem.playerName}
+            <span className="block text-[10px] text-muted font-normal">موجود في سلة الدفعات في البروفايل</span>
+          </span>
+          <button
+            onClick={() => handleRestorePayment(undoItem.id)}
+            className="bg-amber-500 text-black font-black text-xs rounded-lg px-3 py-2 whitespace-nowrap active:scale-95"
+          >
+            ↩️ تراجع
+          </button>
+        </div>
+      )}
 
       {/* --- Floating Toast Notification Alert --- */}
       <div

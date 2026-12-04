@@ -5,7 +5,7 @@ import React from 'react';
 import type { ActiveSectionVM } from '../../hooks/useActiveSection';
 
 export const DailyArchive: React.FC<{ vm: ActiveSectionVM }> = ({ vm }) => {
-  const { onCancelSubscription, checkExpiration, showDailyArchive, setShowDailyArchive, handleEditSubscription, handleRenewSubscription, dailySubscribers } = vm;
+  const { setCancelDialogPlayerId, checkExpiration, showDailyArchive, setShowDailyArchive, handleEditSubscription, handleRenewSubscription, dailySubscribers } = vm;
   return (
     <>
       {/* Collapsible Archive for Daily Sessions */}
@@ -81,7 +81,7 @@ export const DailyArchive: React.FC<{ vm: ActiveSectionVM }> = ({ vm }) => {
                           ✏️ تعديل
                         </button>
                         <button
-                          onClick={() => onCancelSubscription(player.id)}
+                          onClick={() => setCancelDialogPlayerId(player.id)}
                           className="text-danger hover:text-red-400 input-bg py-1 rounded border border-danger/20 transition-all text-center"
                         >
                           ❌ إلغاء الحصة
