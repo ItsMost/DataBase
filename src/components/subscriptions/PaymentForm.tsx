@@ -8,7 +8,7 @@ import { PACKAGE_OPTIONS, SINGLE_SESSION_LABEL } from '../../lib/constants';
 import type { ActiveSectionVM } from '../../hooks/useActiveSection';
 
 export const PaymentForm: React.FC<{ vm: ActiveSectionVM }> = ({ vm }) => {
-  const { players, setSelectedPlayerId, getTodayDate, subType, setSubType, startDate, setStartDate, paid, setPaid, placeSuggestions, cost, setCost, costTouched, setCostTouched, endMode, setEndMode, place, setPlace, absorbed, setAbsorbed, absorbedGym, editingMode, setEditingMode, playerSearch, setPlayerSearch, showPlayerDropdown, setShowPlayerDropdown, dropdownRef, handleSubmitSub } = vm;
+  const { canPrepay, prepaid, setPrepayOff, sessionsLeft, players, setSelectedPlayerId, getTodayDate, subType, setSubType, startDate, setStartDate, paid, setPaid, placeSuggestions, cost, setCost, costTouched, setCostTouched, endMode, setEndMode, place, setPlace, absorbed, setAbsorbed, absorbedGym, editingMode, setEditingMode, playerSearch, setPlayerSearch, showPlayerDropdown, setShowPlayerDropdown, dropdownRef, handleSubmitSub } = vm;
   return (
     <>
       {/* Payment / Sub Form */}
@@ -98,6 +98,23 @@ export const PaymentForm: React.FC<{ vm: ActiveSectionVM }> = ({ vm }) => {
             <EndModePicker value={endMode} onChange={setEndMode} />
           )}
 
+          {canPrepay && (
+            <label className={`flex gap-2 items-start rounded-md px-3 py-2 border text-[11px] font-bold leading-relaxed cursor-pointer ${
+              prepaid ? 'bg-sky-500/10 border-sky-500/40 text-sky-300' : 'input-bg border-theme text-muted'
+            }`}>
+              <input type="checkbox" checked={prepaid} onChange={e => setPrepayOff(!e.target.checked)} className="mt-0.5" />
+              <span>
+                💳 دفع مقدم: الباقة الجديدة تبدأ بعد ما الحالية تخلص (فاضل فيها {sessionsLeft} حصص).
+                <span className="block font-normal">
+                  {prepaid
+                    ? 'الفلوس بتتحسب النهارده، والحصص الباقية في القديمة مش هتضيع.'
+                    : 'متشال: الباقة الجديدة هتبدأ من التاريخ اللي تحت والقديمة هتقفل.'}
+                </span>
+              </span>
+            </label>
+          )}
+
+          {prepaid && <div className="text-[10px] text-muted -mb-2">تاريخ الدفع:</div>}
           <input
             type="date"
             value={startDate}
@@ -150,7 +167,7 @@ export const PaymentForm: React.FC<{ vm: ActiveSectionVM }> = ({ vm }) => {
             type="submit"
             className="w-full btn-primary font-bold rounded-md px-4 py-3 active:scale-95 transition-all"
           >
-            {editingMode ? 'حفظ تعديلات الاشتراك ✏️' : 'تأكيد الدفع (ACCEPT)'}
+            {editingMode ? 'حفظ تعديلات الاشتراك ✏️' : prepaid ? 'تأكيد الدفع المقدم 💳' : 'تأكيد الدفع (ACCEPT)'}
           </button>
         </form>
       </div>

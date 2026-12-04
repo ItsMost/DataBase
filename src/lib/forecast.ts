@@ -102,6 +102,7 @@ export function computeMonthForecast(players: Player[], settings: AppSettings, t
       const a = analyzePlayer(p, settings, today);
       const st = a.status;
       if (!st.hasSubscription || st.isSingle || !st.endDate) return;
+      if (a.prepaidQueue.length > 0) return; // already paid the next package in advance
       const sub: Partial<HistoryEntry> = a.currentSub || {};
       const paid = sub.paid ?? p.paid ?? 0;
       const cost = sub.cost ?? p.cost ?? 0;

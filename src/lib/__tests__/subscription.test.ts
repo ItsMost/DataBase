@@ -219,3 +219,62 @@ describe('deleted players (trash)', () => {
     expect(computeMonthlyTotals([p], settings)['2026-10']).toEqual({ revenue: 150, cost: 60, expenses: 0, profit: 90 });
   });
 });
+
+describe('prepaid package: paid before the current one ends', () => {
+  // 8 sessions from 1 Dec; on 10 Dec (5 used) he pays the next 8 in advance.
+  const att = ['2026-12-01', '2026-12-03', '2026-12-05', '2026-12-07', '2026-12-09', '2026-12-11', '2026-12-13', '2026-12-15', '2026-12-17', '2026-12-19'];
+  const mk = (attendance: string[]) =>
+    player('P', {
+      subType: '8 حصص', startDate: '2026-12-01', paid: 800, cost: 480, endMode: 'sessions', attendance,
+      history: [
+        entry('2026-12-01', '8 حصص', 800, 480, { endMode: 'sessions' }),
+        entry('2026-12-10', '8 حصص', 900, 480, { endMode: 'sessions', prepaid: true }),
+      ],
+    });
+
+  it('the old package keeps its sessions; the prepaid one waits', () => {
+    const a = analyzePlayer(mk(att.slice(0, 7)), settings, '2026-12-13');
+    expect(a.status.usedSessions).toBe(7);
+    expect(a.status.totalSessions).toBe(8);
+    expect(a.status.isExpired).toBe(false);
+    expect(a.prepaidQueue).toHaveLength(1);
+    expect(a.balance.extraCount).toBe(0);
+  });
+
+  it('after the 8th session the prepaid package takes over (no extras)', () => {
+    const a = analyzePlayer(mk(att), settings, '2026-12-19');
+    expect(a.currentSub?.prepaid).toBe(true);
+    expect(a.status.usedSessions).toBe(2); // 17 and 19 Dec
+    expect(a.attendance.get('2026-12-17')).toMatchObject({ kind: 'package', sessionNumber: 1 });
+    expect(a.prepaidQueue).toHaveLength(0);
+    expect(a.balance.extraCount).toBe(0);
+  });
+
+  it('the money is counted on the day it was paid', () => {
+    const t = computeMonthlyTotals([mk(att)], settings);
+    expect(t['2026-12'].revenue).toBe(1700);
+  });
+
+  it('when the old one is used up, the prepaid one shows as active before he comes again', () => {
+    const a = analyzePlayer(mk(att.slice(0, 8)), settings, '2026-12-16');
+    expect(a.currentSub?.prepaid).toBe(true);
+    expect(a.status.isExpired).toBe(false);
+    expect(a.status.usedSessions).toBe(0);
+  });
+
+  it('month packages: the prepaid one starts after the month ends', () => {
+    const p = player('M', {
+      subType: '8 حصص', startDate: '2026-11-01', paid: 800, cost: 480, endMode: 'month',
+      attendance: ['2026-11-05', '2026-11-28', '2026-12-03'],
+      history: [
+        entry('2026-11-01', '8 حصص', 800, 480, { endMode: 'month' }),
+        entry('2026-11-20', '8 حصص', 800, 480, { endMode: 'month', prepaid: true }),
+      ],
+    });
+    const a = analyzePlayer(p, settings, '2026-12-05');
+    expect(a.attendance.get('2026-11-28')).toMatchObject({ kind: 'package', sessionNumber: 2 }); // still the old one
+    expect(a.attendance.get('2026-12-03')).toMatchObject({ kind: 'package', sessionNumber: 1 }); // the prepaid one
+    expect(a.currentSub?.prepaid).toBe(true);
+    expect(a.status.endDate).toBe('2027-01-03');
+  });
+});

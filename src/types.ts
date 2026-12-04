@@ -16,6 +16,9 @@ export interface HistoryEntry {
   coverFrom?: string;
   // "حصص زيادة" payment: the extra-session dates this payment settles.
   settledExtras?: string[];
+  // Paid in advance while the previous package was still running: its sessions start only
+  // after the previous package is used up (or its month ends). `date` = the day the money was paid.
+  prepaid?: boolean;
   category?: string; // expense type (sys_expenses entries only); missing = "تانية"
 }
 
@@ -60,6 +63,28 @@ export interface Player {
   last_updated?: number;
   endMode?: EndMode; // End mode of the current subscription
   settings?: AppSettings; // Only on the 'sys_settings' system record
+  paymentTrash?: PaymentTrashItem[]; // Only on the 'sys_payment_trash' system record
+}
+
+/** The player's current-subscription fields, saved so a restore can put them back. */
+export interface SubFields {
+  subType?: string;
+  startDate?: string;
+  paid?: number;
+  cost?: number;
+  endMode?: EndMode;
+}
+
+/** A deleted payment (or expense), kept so it can be restored. */
+export interface PaymentTrashItem {
+  id: string;
+  playerId: string;
+  playerName: string;
+  entry: HistoryEntry;
+  deletedAt: number;
+  removedAttendance?: string; // a single session's attendance that was removed with it
+  before: SubFields; // player fields before the delete
+  after: SubFields; // player fields right after the delete
 }
 
 export interface SyncAction {

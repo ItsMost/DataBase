@@ -7,6 +7,7 @@ import type {
   ExpectedAttendee,
   PersonalWalletEntry,
   AppSettings,
+  PaymentTrashItem,
 } from '../types';
 import type { SubscriptionStatus } from '../lib/subscription';
 import type { ReceiptInfo } from '../lib/messages';
@@ -25,4 +26,5 @@ export interface AppContextValue {
   playerToDeleteId: string | null;
   setPlayerToDeleteId: Dispatch<SetStateAction<string | null>>;
   checkExpiration: (player: Player) => SubscriptionStatus;
+  offerUndo: (item: PaymentTrashItem) => void; // shows "تراجع" after a payment was deleted
 }

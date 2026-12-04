@@ -3,10 +3,11 @@
  */
 import React from 'react';
 import { ExtrasBalance } from './ExtrasBalance';
+import { formatDate } from '../../lib/dates';
 import type { ActiveSectionVM } from '../../hooks/useActiveSection';
 
 export const MonthlySubscriptions: React.FC<{ vm: ActiveSectionVM }> = ({ vm }) => {
-  const { onCancelSubscription, checkExpiration, onAddAttendance, onRemoveAttendance, getTodayDate, analysisOf, setPayDialogPlayerId, setExtrasAmount, attDates, handleEditSubscription, handleRenewSubscription, handleCustomAttendanceChange, getAttendanceStats, monthlySubscribers } = vm;
+  const { setCancelDialogPlayerId, checkExpiration, onAddAttendance, onRemoveAttendance, getTodayDate, analysisOf, setPayDialogPlayerId, setExtrasAmount, attDates, handleEditSubscription, handleRenewSubscription, handleCustomAttendanceChange, getAttendanceStats, monthlySubscribers } = vm;
   return (
     <>
       {/* Monthly Subscriptions List */}
@@ -131,6 +132,12 @@ export const MonthlySubscriptions: React.FC<{ vm: ActiveSectionVM }> = ({ vm }) 
                     </div>
                   </div>
 
+                  {analysisOf(player).prepaidQueue.map(q => (
+                    <div key={q.timestamp} className="mt-2 text-[11px] font-bold text-sky-300 bg-sky-500/10 border border-sky-500/30 rounded px-2 py-1.5">
+                      💳 دافع مقدم: {q.subType} ({q.paid} ج) يوم {formatDate(q.date)} — هتبدأ أول ما الباقة دي تخلص
+                    </div>
+                  ))}
+
                   {balance.extraCount > 0 && (
                     <ExtrasBalance
                       count={balance.extraCount}
@@ -144,12 +151,22 @@ export const MonthlySubscriptions: React.FC<{ vm: ActiveSectionVM }> = ({ vm }) 
 
                   {/* Renew, Edit, Cancel Sub actions */}
                   <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-theme">
-                    <button
-                      onClick={() => handleRenewSubscription(player)}
-                      className="text-success hover:text-green-400 input-bg py-1.5 text-xs rounded border border-success/30 transition-colors flex justify-center items-center gap-1"
-                    >
-                      ♻️ تجديد
-                    </button>
+                    {isExpired ? (
+                      <button
+                        onClick={() => handleRenewSubscription(player)}
+                        className="text-success hover:text-green-400 input-bg py-1.5 text-xs rounded border border-success/30 transition-colors flex justify-center items-center gap-1"
+                      >
+                        ♻️ تجديد
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => handleRenewSubscription(player)}
+                        title="يدفع الباقة الجاية دلوقتي وتبدأ بعد ما دي تخلص"
+                        className="text-sky-400 hover:text-sky-300 input-bg py-1.5 text-xs rounded border border-sky-500/30 transition-colors flex justify-center items-center gap-1"
+                      >
+                        💳 دفع مقدم
+                      </button>
+                    )}
                     <button
                       onClick={() => handleEditSubscription(player)}
                       className="text-primary hover:text-primary-light input-bg py-1.5 text-xs rounded border border-theme transition-colors flex justify-center items-center gap-1"
@@ -157,7 +174,7 @@ export const MonthlySubscriptions: React.FC<{ vm: ActiveSectionVM }> = ({ vm }) 
                       ✏️ تعديل
                     </button>
                     <button
-                      onClick={() => onCancelSubscription(player.id)}
+                      onClick={() => setCancelDialogPlayerId(player.id)}
                       className="text-danger hover:text-red-400 input-bg py-1.5 text-xs rounded border border-danger/30 transition-colors flex justify-center items-center gap-1"
                     >
                       ❌ إلغاء
